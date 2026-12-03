@@ -1,4 +1,4 @@
-import { PingResult } from '../types/ping.types.js';
+import type { PingResult } from '../types/ping.types.js';
 
 /**
  * Realiza uma verificação HTTP na URL informada e calcula a latência de resposta.

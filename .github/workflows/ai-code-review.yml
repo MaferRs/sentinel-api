@@ -17,16 +17,16 @@ jobs:
       - name: Checkout do código
         uses: actions/checkout@v4
 
-      - name: Executar Revisão com Gemini Sênior
-        uses: AleksandrFurmenkovOfficial/ai-code-review@v1.0
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          owner: ${{ github.repository_owner }}
-          repo: ${{ github.event.repository.name }}
-          pr_number: ${{ github.event.pull_request.number }}
-          ai_provider: 'google'
-          google_api_key: ${{ secrets.GEMINI_API_KEY }}
-          google_model: 'gemini-2.5-flash'
-          review_rules_file: '.github/review-rules.md'
-          exclude_paths: 'node_modules/,dist/,build/,coverage/,.git/'
-          exclude_extensions: '.lock,.json,.png,.jpg,.svg,.md'
+          node-version: '22'
+
+      - name: Executar Revisão com Gemini Sênior
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GEMINI_MODEL: 'gemini-2.5-flash'
+        run: node .github/scripts/ai-review.mjs
