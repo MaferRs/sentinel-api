@@ -26,7 +26,7 @@ jobs:
           pr_number: ${{ github.event.pull_request.number }}
           ai_provider: 'google'
           google_api_key: ${{ secrets.GEMINI_API_KEY }}
-          google_model: 'gemini-3-pro-preview'
+          google_model: 'gemini-2.5-flash'
           review_rules_file: '.github/review-rules.md'
           exclude_paths: 'node_modules/,dist/,build/,coverage/,.git/'
           exclude_extensions: '.lock,.json,.png,.jpg,.svg,.md'
