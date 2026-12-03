@@ -1,14 +1,32 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
+import { validateExternalUrl } from '../utils/url-validator.js';
+
+function isSafeExternalUrl(value: string): boolean {
+  try {
+    validateExternalUrl(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const externalUrlSchema = z
+  .string()
+  .url('A URL precisa ser válida (ex: https://meusite.com)')
+  .refine(
+    isSafeExternalUrl,
+    'A URL deve usar HTTP/HTTPS e não pode apontar para rede local ou privada',
+  );
 
 export async function monitorsRoutes(app: FastifyInstance) {
   // 1. Criar novo monitor
   app.post('/monitors', async (request, reply) => {
     const createMonitorSchema = z.object({
       name: z.string().min(1, 'O nome é obrigatório'),
-      url: z.string().url('A URL precisa ser válida (ex: https://meusite.com)'),
-      discordWebhook: z.string().url('O webhook do Discord deve ser uma URL válida').optional().nullable(),
+      url: externalUrlSchema,
+      discordWebhook: externalUrlSchema.optional().nullable(),
     });
 
     const parsed = createMonitorSchema.safeParse(request.body);
@@ -95,9 +113,9 @@ export async function monitorsRoutes(app: FastifyInstance) {
 
     const updateMonitorSchema = z.object({
       name: z.string().min(1).optional(),
-      url: z.string().url().optional(),
+      url: externalUrlSchema.optional(),
       isActive: z.boolean().optional(),
-      discordWebhook: z.string().url().optional().nullable(),
+      discordWebhook: externalUrlSchema.optional().nullable(),
     });
 
     const parsedParams = paramsSchema.safeParse(request.params);

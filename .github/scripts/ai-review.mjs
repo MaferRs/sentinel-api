@@ -7,7 +7,7 @@ const MAX_DIFF_CHARS = 60_000;
 const MAX_COMMENT_CHARS = 65_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
-const MAX_GEMINI_ATTEMPTS = 3;
+const MAX_RETRY_ATTEMPTS = 3;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -89,40 +89,19 @@ function isRetryableNetworkError(err) {
   );
 }
 
-async function generateWithGemini({ apiKey, model, rules, diff }) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
-  for (let attempt = 1; attempt <= MAX_GEMINI_ATTEMPTS; attempt += 1) {
+async function fetchWithRetry(url, options, providerName) {
+  for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
     let response;
     try {
       response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: rules }],
-          },
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
-                },
-              ],
-            },
-          ],
-        }),
+        ...options,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
-      if (isRetryableNetworkError(err) && attempt < MAX_GEMINI_ATTEMPTS) {
+      if (isRetryableNetworkError(err) && attempt < MAX_RETRY_ATTEMPTS) {
         const waitMs = attempt * 3000;
         console.warn(
-          `Falha de rede/timeout no Gemini (${err.name}) na tentativa ${attempt}/${MAX_GEMINI_ATTEMPTS}. Aguardando ${waitMs / 1000}s...`,
+          `Falha de rede/timeout em ${providerName} (${err.name}) na tentativa ${attempt}/${MAX_RETRY_ATTEMPTS}. Aguardando ${waitMs / 1000}s...`,
         );
         await sleep(waitMs);
         continue;
@@ -131,51 +110,84 @@ async function generateWithGemini({ apiKey, model, rules, diff }) {
     }
 
     if (response.ok) {
-      const data = await response.json();
-      const text = extractGeminiText(data);
-      if (!text) {
-        throw new Error('A API do Gemini retornou uma resposta inválida ou vazia.');
-      }
-      return text;
+      return response;
     }
 
     const errorBody = await response.text();
-    if (RETRYABLE_STATUSES.has(response.status) && attempt < MAX_GEMINI_ATTEMPTS) {
+    if (RETRYABLE_STATUSES.has(response.status) && attempt < MAX_RETRY_ATTEMPTS) {
       const waitMs = attempt * 3000;
       console.warn(
-        `Gemini retornou ${response.status} (tentativa ${attempt}/${MAX_GEMINI_ATTEMPTS}). Aguardando ${waitMs / 1000}s...`,
+        `${providerName} retornou ${response.status} (tentativa ${attempt}/${MAX_RETRY_ATTEMPTS}). Aguardando ${waitMs / 1000}s...`,
       );
       await sleep(waitMs);
       continue;
     }
 
-    throw new Error(`Erro na API do Gemini (${response.status}): ${errorBody}`);
+    throw new Error(`Erro em ${providerName} (${response.status}): ${errorBody}`);
   }
 }
 
-async function generateWithGithubModels({ githubToken, model, rules, diff }) {
-  const response = await fetch('https://models.github.ai/inference/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${githubToken}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: 'system', content: rules },
-        {
-          role: 'user',
-          content: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+async function generateWithGemini({ apiKey, model, rules, diff }) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-  if (!response.ok) {
-    throw new Error(`Erro no GitHub Models (${response.status}): ${await response.text()}`);
+  const response = await fetchWithRetry(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: rules }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
+              },
+            ],
+          },
+        ],
+      }),
+    },
+    'Gemini',
+  );
+
+  const data = await response.json();
+  const text = extractGeminiText(data);
+  if (!text) {
+    throw new Error('A API do Gemini retornou uma resposta inválida ou vazia.');
   }
+
+  return text;
+}
+
+async function generateWithGithubModels({ githubToken, model, rules, diff }) {
+  const response = await fetchWithRetry(
+    'https://models.github.ai/inference/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${githubToken}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: rules },
+          {
+            role: 'user',
+            content: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
+          },
+        ],
+      }),
+    },
+    'GitHub Models',
+  );
 
   const data = await response.json();
   const text = extractGithubModelsText(data);

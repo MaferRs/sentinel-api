@@ -1,6 +1,5 @@
 import type { PingResult } from '../types/ping.types.js';
-
-const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
+import { validateExternalUrl } from '../utils/url-validator.js';
 
 /**
  * Realiza uma verificação HTTP na URL informada e calcula a latência de resposta.
@@ -12,10 +11,7 @@ export async function checkUrl(url: string, timeoutMs = 5000): Promise<PingResul
   const startTime = performance.now();
 
   try {
-    const parsedUrl = new URL(url);
-    if (!ALLOWED_PROTOCOLS.has(parsedUrl.protocol)) {
-      throw new Error(`Protocolo inválido: ${parsedUrl.protocol}`);
-    }
+    const parsedUrl = validateExternalUrl(url);
 
     const response = await fetch(parsedUrl.href, {
       method: 'GET',
