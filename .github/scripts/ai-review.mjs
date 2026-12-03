@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 const EXCLUDED_PATHS = ['node_modules/', 'dist/', 'build/', 'coverage/', '.git/'];
 const EXCLUDED_EXTENSIONS = ['.lock', '.json', '.png', '.jpg', '.svg', '.md'];
 const MAX_DIFF_CHARS = 60_000;
+const MAX_COMMENT_CHARS = 65_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 const MAX_GEMINI_ATTEMPTS = 3;
@@ -23,6 +24,7 @@ function shouldReviewFile(filePath) {
 }
 
 function filterDiff(rawDiff) {
+  // Divide o diff completo em chunks por arquivo, mantendo o cabeçalho "diff --git " no início de cada bloco
   const chunks = rawDiff.split(/(?=^diff --git )/m);
   const kept = chunks.filter((chunk) => {
     const match = chunk.match(/^diff --git a\/(.+?) b\//);
@@ -54,39 +56,85 @@ async function fetchPrDiff(repo, prNumber, githubToken) {
   return response.text();
 }
 
+function extractGeminiText(data) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.candidates)) {
+    return null;
+  }
+
+  const text = data.candidates[0]?.content?.parts?.[0]?.text;
+  if (typeof text !== 'string' || !text.trim()) {
+    return null;
+  }
+
+  return text;
+}
+
+function extractGithubModelsText(data) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.choices)) {
+    return null;
+  }
+
+  const text = data.choices[0]?.message?.content;
+  if (typeof text !== 'string' || !text.trim()) {
+    return null;
+  }
+
+  return text;
+}
+
+function isRetryableNetworkError(err) {
+  return (
+    err instanceof Error &&
+    (err.name === 'TimeoutError' || err.name === 'AbortError' || err instanceof TypeError)
+  );
+}
+
 async function generateWithGemini({ apiKey, model, rules, diff }) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   for (let attempt = 1; attempt <= MAX_GEMINI_ATTEMPTS; attempt += 1) {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: rules }],
+    let response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
-              },
-            ],
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: rules }],
           },
-        ],
-      }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
+                },
+              ],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (isRetryableNetworkError(err) && attempt < MAX_GEMINI_ATTEMPTS) {
+        const waitMs = attempt * 3000;
+        console.warn(
+          `Falha de rede/timeout no Gemini (${err.name}) na tentativa ${attempt}/${MAX_GEMINI_ATTEMPTS}. Aguardando ${waitMs / 1000}s...`,
+        );
+        await sleep(waitMs);
+        continue;
+      }
+      throw err;
+    }
 
     if (response.ok) {
       const data = await response.json();
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const text = extractGeminiText(data);
       if (!text) {
-        throw new Error('A API do Gemini retornou uma resposta vazia.');
+        throw new Error('A API do Gemini retornou uma resposta inválida ou vazia.');
       }
       return text;
     }
@@ -130,23 +178,33 @@ async function generateWithGithubModels({ githubToken, model, rules, diff }) {
   }
 
   const data = await response.json();
-  const text = data.choices?.[0]?.message?.content;
+  const text = extractGithubModelsText(data);
 
   if (!text) {
-    throw new Error('O GitHub Models retornou uma resposta vazia.');
+    throw new Error('O GitHub Models retornou uma resposta inválida ou vazia.');
   }
 
   return text;
 }
 
-async function generateReviewWithFallback({ apiKey, githubToken, geminiModel, fallbackModel, rules, diff }) {
+async function generateReviewWithFallback({
+  apiKey,
+  githubToken,
+  geminiModel,
+  fallbackModel,
+  rules,
+  diff,
+}) {
   if (apiKey) {
     try {
       console.log(`Enviando diff (${diff.length} chars) para Gemini (${geminiModel})...`);
       const text = await generateWithGemini({ apiKey, model: geminiModel, rules, diff });
       return { text, provider: `Gemini (${geminiModel})` };
     } catch (err) {
-      console.warn(`Falha no Gemini, acionando fallback para GitHub Models (${fallbackModel}):`, err.message);
+      console.warn(
+        `Falha no Gemini, acionando fallback para GitHub Models (${fallbackModel}):`,
+        err.message,
+      );
     }
   } else {
     console.warn(`GEMINI_API_KEY ausente; usando GitHub Models (${fallbackModel}) diretamente.`);
@@ -157,6 +215,14 @@ async function generateReviewWithFallback({ apiKey, githubToken, geminiModel, fa
 }
 
 async function postPrComment({ repo, prNumber, githubToken, provider, body }) {
+  const header = `## 🤖 Revisão de Código (${provider})\n\n`;
+  const maxBodyLength = MAX_COMMENT_CHARS - header.length;
+  const truncationNotice = '\n\n... [revisão truncada por limite de tamanho da API do GitHub]';
+  const safeBody =
+    body.length <= maxBodyLength
+      ? body
+      : `${body.slice(0, maxBodyLength - truncationNotice.length)}${truncationNotice}`;
+
   const response = await fetch(`https://api.github.com/repos/${repo}/issues/${prNumber}/comments`, {
     method: 'POST',
     headers: {
@@ -166,13 +232,15 @@ async function postPrComment({ repo, prNumber, githubToken, provider, body }) {
       'User-Agent': 'sentinel-ai-code-review',
     },
     body: JSON.stringify({
-      body: `## 🤖 Revisão de Código (${provider})\n\n${body}`,
+      body: `${header}${safeBody}`,
     }),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
-    throw new Error(`Falha ao postar comentário no PR (${response.status}): ${await response.text()}`);
+    throw new Error(
+      `Falha ao postar comentário no PR (${response.status}): ${await response.text()}`,
+    );
   }
 }
 
@@ -185,7 +253,9 @@ async function main() {
   const fallbackModel = process.env.GITHUB_FALLBACK_MODEL || 'openai/gpt-4o-mini';
 
   if (!githubToken || !repo || !prNumber) {
-    throw new Error('Variáveis de contexto do GitHub (GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER) ausentes.');
+    throw new Error(
+      'Variáveis de contexto do GitHub (GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER) ausentes.',
+    );
   }
 
   const rules = readFileSync('.github/review-rules.md', 'utf8');
