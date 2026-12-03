@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  models: read
   pull-requests: write
 
 jobs:
@@ -29,4 +30,5 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GEMINI_MODEL: 'gemini-3.5-flash-lite'
+          GITHUB_FALLBACK_MODEL: 'openai/gpt-4o-mini'
         run: node .github/scripts/ai-review.mjs

@@ -1,10 +1,16 @@
-/* global process, fetch, console, AbortSignal */
+/* global process, fetch, console, AbortSignal, setTimeout */
 import { readFileSync } from 'node:fs';
 
 const EXCLUDED_PATHS = ['node_modules/', 'dist/', 'build/', 'coverage/', '.git/'];
 const EXCLUDED_EXTENSIONS = ['.lock', '.json', '.png', '.jpg', '.svg', '.md'];
 const MAX_DIFF_CHARS = 60_000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+const MAX_GEMINI_ATTEMPTS = 3;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function shouldReviewFile(filePath) {
   if (EXCLUDED_PATHS.some((prefix) => filePath.startsWith(prefix))) {
@@ -48,27 +54,71 @@ async function fetchPrDiff(repo, prNumber, githubToken) {
   return response.text();
 }
 
-async function generateReview({ apiKey, model, rules, diff }) {
+async function generateWithGemini({ apiKey, model, rules, diff }) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-  const response = await fetch(url, {
+  for (let attempt = 1; attempt <= MAX_GEMINI_ATTEMPTS; attempt += 1) {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: rules }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
+              },
+            ],
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        throw new Error('A API do Gemini retornou uma resposta vazia.');
+      }
+      return text;
+    }
+
+    const errorBody = await response.text();
+    if (RETRYABLE_STATUSES.has(response.status) && attempt < MAX_GEMINI_ATTEMPTS) {
+      const waitMs = attempt * 3000;
+      console.warn(
+        `Gemini retornou ${response.status} (tentativa ${attempt}/${MAX_GEMINI_ATTEMPTS}). Aguardando ${waitMs / 1000}s...`,
+      );
+      await sleep(waitMs);
+      continue;
+    }
+
+    throw new Error(`Erro na API do Gemini (${response.status}): ${errorBody}`);
+  }
+}
+
+async function generateWithGithubModels({ githubToken, model, rules, diff }) {
+  const response = await fetch('https://models.github.ai/inference/chat/completions', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
+      Authorization: `Bearer ${githubToken}`,
     },
     body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: rules }],
-      },
-      contents: [
+      model,
+      messages: [
+        { role: 'system', content: rules },
         {
           role: 'user',
-          parts: [
-            {
-              text: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
-            },
-          ],
+          content: `Analise o diff do Pull Request abaixo seguindo estritamente suas diretrizes de revisão.\n\n\`\`\`diff\n${diff}\n\`\`\``,
         },
       ],
     }),
@@ -76,20 +126,37 @@ async function generateReview({ apiKey, model, rules, diff }) {
   });
 
   if (!response.ok) {
-    throw new Error(`Erro na API do Gemini (${response.status}): ${await response.text()}`);
+    throw new Error(`Erro no GitHub Models (${response.status}): ${await response.text()}`);
   }
 
   const data = await response.json();
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  const text = data.choices?.[0]?.message?.content;
 
   if (!text) {
-    throw new Error('A API do Gemini retornou uma resposta vazia.');
+    throw new Error('O GitHub Models retornou uma resposta vazia.');
   }
 
   return text;
 }
 
-async function postPrComment({ repo, prNumber, githubToken, body }) {
+async function generateReviewWithFallback({ apiKey, githubToken, geminiModel, fallbackModel, rules, diff }) {
+  if (apiKey) {
+    try {
+      console.log(`Enviando diff (${diff.length} chars) para Gemini (${geminiModel})...`);
+      const text = await generateWithGemini({ apiKey, model: geminiModel, rules, diff });
+      return { text, provider: `Gemini (${geminiModel})` };
+    } catch (err) {
+      console.warn(`Falha no Gemini, acionando fallback para GitHub Models (${fallbackModel}):`, err.message);
+    }
+  } else {
+    console.warn(`GEMINI_API_KEY ausente; usando GitHub Models (${fallbackModel}) diretamente.`);
+  }
+
+  const text = await generateWithGithubModels({ githubToken, model: fallbackModel, rules, diff });
+  return { text, provider: `GitHub Models (${fallbackModel})` };
+}
+
+async function postPrComment({ repo, prNumber, githubToken, provider, body }) {
   const response = await fetch(`https://api.github.com/repos/${repo}/issues/${prNumber}/comments`, {
     method: 'POST',
     headers: {
@@ -99,7 +166,7 @@ async function postPrComment({ repo, prNumber, githubToken, body }) {
       'User-Agent': 'sentinel-ai-code-review',
     },
     body: JSON.stringify({
-      body: `## 🤖 Revisão de Código (Gemini Sênior)\n\n${body}`,
+      body: `## 🤖 Revisão de Código (${provider})\n\n${body}`,
     }),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -114,11 +181,9 @@ async function main() {
   const githubToken = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
   const prNumber = process.env.PR_NUMBER;
-  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+  const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+  const fallbackModel = process.env.GITHUB_FALLBACK_MODEL || 'openai/gpt-4o-mini';
 
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY não configurada nos secrets do repositório.');
-  }
   if (!githubToken || !repo || !prNumber) {
     throw new Error('Variáveis de contexto do GitHub (GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER) ausentes.');
   }
@@ -132,11 +197,17 @@ async function main() {
     return;
   }
 
-  console.log(`Enviando diff (${filteredDiff.length} chars) para o modelo ${model}...`);
-  const review = await generateReview({ apiKey, model, rules, diff: filteredDiff });
+  const { text, provider } = await generateReviewWithFallback({
+    apiKey,
+    githubToken,
+    geminiModel,
+    fallbackModel,
+    rules,
+    diff: filteredDiff,
+  });
 
-  await postPrComment({ repo, prNumber, githubToken, body: review });
-  console.log('Revisão postada com sucesso no Pull Request!');
+  await postPrComment({ repo, prNumber, githubToken, provider, body: text });
+  console.log(`Revisão postada com sucesso no Pull Request usando ${provider}!`);
 }
 
 main().catch((err) => {
