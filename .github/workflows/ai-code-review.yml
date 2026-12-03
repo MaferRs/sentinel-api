@@ -1,0 +1,34 @@
+name: AI Senior Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  models: read
+  pull-requests: write
+
+jobs:
+  senior-review:
+    runs-on: ubuntu-latest
+    # Evita rodar em PRs ainda marcados como rascunho (Draft)
+    if: github.event.pull_request.draft == false
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v6
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Executar Revisão com Gemini Sênior
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GEMINI_MODEL: 'gemini-3.5-flash-lite'
+          GITHUB_FALLBACK_MODEL: 'openai/gpt-4o-mini'
+        run: node .github/scripts/ai-review.mjs
