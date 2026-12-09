@@ -15,10 +15,12 @@ interface DiscordEmbed {
   timestamp: string;
 }
 
+// Prioriza o webhook configurado no monitor e usa o global do .env como fallback
 function resolveWebhookUrl(monitor: Monitor): string | undefined {
   return monitor.discordWebhook?.trim() || env.DISCORD_WEBHOOK_URL;
 }
 
+// Captura falhas internamente para que uma indisponibilidade do Discord não interrompa o monitoramento
 async function postDiscordEmbed(
   webhookUrl: string,
   embed: DiscordEmbed,

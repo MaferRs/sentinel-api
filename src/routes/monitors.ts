@@ -12,6 +12,7 @@ function isSafeExternalUrl(value: string): boolean {
   }
 }
 
+// Schema reutilizável que aplica proteção contra SSRF já na camada de entrada da API
 const externalUrlSchema = z
   .string()
   .url('A URL precisa ser válida (ex: https://meusite.com)')
@@ -29,6 +30,7 @@ export async function monitorsRoutes(app: FastifyInstance) {
       discordWebhook: externalUrlSchema.optional().nullable(),
     });
 
+    // safeParse evita lançar exceção 500 e permite retornar HTTP 400 com os detalhes da validação
     const parsed = createMonitorSchema.safeParse(request.body);
 
     if (!parsed.success) {

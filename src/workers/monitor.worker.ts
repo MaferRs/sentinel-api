@@ -7,6 +7,7 @@ import type { PingResult } from '../types/ping.types.js';
 
 const MONITOR_CRON_SCHEDULE = '* * * * *';
 
+// Trava em memória para evitar sobreposição de ciclos caso uma execução demore mais que o cron
 let isRunning = false;
 
 /**
@@ -30,6 +31,7 @@ export async function runMonitorCycle(logger: FastifyBaseLogger): Promise<void> 
       return;
     }
 
+    // Promise.allSettled executa os pings em paralelo sem deixar que a falha de um aborte os demais
     const results = await Promise.allSettled(
       activeMonitors.map((monitor) => checkUrl(monitor.url)),
     );
@@ -65,6 +67,7 @@ export async function runMonitorCycle(logger: FastifyBaseLogger): Promise<void> 
       };
     });
 
+    // createMany faz inserção em lote (1 query única), muito mais eficiente que N inserts individuais
     await prisma.pingLog.createMany({
       data: pingLogsData,
     });
@@ -85,6 +88,7 @@ export async function runMonitorCycle(logger: FastifyBaseLogger): Promise<void> 
   } catch (err: unknown) {
     logger.error({ err }, 'Erro ao executar ciclo de monitoramento');
   } finally {
+    // Libera a trava mesmo se houver erro inesperado, evitando travar futuros ciclos
     isRunning = false;
   }
 }

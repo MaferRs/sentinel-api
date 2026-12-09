@@ -35,3 +35,10 @@ Ao gerar ou revisar código, explique brevemente o **porquê** das decisões arq
 
 - Consulte `docs/ROADMAP.md` antes de propor novas features para respeitar a ordem das fases.
 - Antes de criar novas bibliotecas ou alterar o `prisma/schema.prisma`, apresente a proposta e aguarde aprovação.
+- **Commits:** Escreva as mensagens de commit em **português** seguindo o padrão Conventional Commits (ex: `docs: adiciona comentários estratégicos no código`, `feat: cria rota de health check`).
+
+## 6. Comentários Estratégicos e Didáticos
+
+- **Explique o "porquê", não o "o quê":** Adicione comentários curtos e estratégicos que expliquem **por que** uma decisão foi tomada, qual problema ela evita (ex: SSRF, race condition, sobreposição de cron, lock em transação) ou um conceito importante da linguagem/arquitetura.
+- **Equilíbrio (sem exageros):** Nunca comente código óbvio (ex: `// incrementa contador` ou `// retorna o monitor`). Foque apenas em regras de negócio não triviais, proteções de segurança, transações, concorrência e fluxos assíncronos.
+- **JSDoc em contratos públicos:** Mantenha JSDoc conciso em funções, tipos e interfaces exportadas para documentar seu papel no sistema.
