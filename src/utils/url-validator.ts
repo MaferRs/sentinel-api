@@ -44,7 +44,7 @@ function isPrivateIpv6(hostname: string): boolean {
     return true;
   }
 
-  // IPv4-mapped IPv6 addresses (ex: ::ffff:127.0.0.1)
+  // IPv4-mapped IPv6 addresses (ex: ::ffff:127.0.0.1) poderiam burlar uma checagem que olhasse só IPv4
   if (normalized.startsWith('::ffff:')) {
     const mappedIpv4 = normalized.slice('::ffff:'.length);
     return isPrivateIpv4(mappedIpv4);
@@ -80,11 +80,15 @@ export function isPrivateOrLocalHost(hostname: string): boolean {
 }
 
 /**
- * Valida uma URL externa garantindo protocolo HTTP/HTTPS e bloqueando alvos locais/privados (SSRF).
+ * Valida uma URL externa garantindo protocolo HTTP/HTTPS e bloqueando alvos locais/privados.
+ *
+ * Proteção contra SSRF (Server-Side Request Forgery): impede que usuários cadastrem URLs
+ * internas (ex: localhost, 169.254.169.254) para forçar o servidor a sondar a própria rede.
  *
  * @throws Error caso a URL seja malformada, use protocolo proibido ou aponte para rede interna
  */
 export function validateExternalUrl(rawUrl: string): URL {
+  // new URL() já faz o parse e lança TypeError nativamente se a string não for uma URL válida
   const parsedUrl = new URL(rawUrl);
 
   if (!ALLOWED_PROTOCOLS.has(parsedUrl.protocol)) {
