@@ -2,6 +2,7 @@ import fastify from 'fastify';
 import cors from '@fastify/cors';
 import 'dotenv/config';
 import { monitorsRoutes } from './routes/monitors.js';
+import { startMonitorWorker } from './workers/monitor.worker.js';
 
 export const app = fastify({
   logger: true,
@@ -32,6 +33,7 @@ const port = Number(process.env.PORT) || 3333;
 try {
   await app.listen({ port, host: '0.0.0.0' });
   app.log.info(`🚀 Sentinel API rodando em http://localhost:${port}`);
+  startMonitorWorker(app.log);
 } catch (err) {
   app.log.error(err);
   process.exit(1);
