@@ -14,9 +14,10 @@ Uma aplicação pode parar de responder depois de uma falha, mudança de configu
 - Persistência dos resultados de cada verificação no PostgreSQL.
 - Abertura de incidente após falhas consecutivas e resolução quando o serviço volta.
 - Alertas de incidente aberto e resolvido via webhook do Discord.
+- Diagnóstico técnico com Gemini quando um incidente abre, salvo no incidente e incluído no alerta do Discord.
 - Endpoint de saúde para verificar se a API está respondendo.
 
-O projeto ainda está em desenvolvimento. Diagnósticos automáticos com Gemini, autenticação, métricas agregadas e uma interface/status page estão previstos no roadmap, mas ainda não fazem parte do fluxo implementado.
+O projeto ainda está em desenvolvimento. Autenticação, métricas agregadas e uma interface/status page estão previstos no roadmap, mas ainda não fazem parte do fluxo implementado. Se a chave do Gemini não estiver configurada ou a chamada falhar, o incidente e o alerta seguem com a mensagem "Diagnóstico automático indisponível no momento".
 
 ## Tecnologias
 
@@ -24,6 +25,7 @@ O projeto ainda está em desenvolvimento. Diagnósticos automáticos com Gemini,
 - Fastify para a API HTTP
 - PostgreSQL e Prisma para persistência
 - `node-cron` para agendar o monitoramento
+- `@google/genai` para gerar diagnósticos dos incidentes
 - Zod para validação
 - Webhooks do Discord para notificações
 
@@ -48,6 +50,8 @@ O projeto ainda está em desenvolvimento. Diagnósticos automáticos com Gemini,
    ```
 
    Configure também `PORT` se quiser usar uma porta diferente (o padrão é `3333`). Para receber notificações, informe um webhook em `DISCORD_WEBHOOK_URL` ou configure um webhook individual no monitor. Não compartilhe nem versione o arquivo `.env`.
+
+Para habilitar diagnósticos automáticos, configure `GEMINI_API_KEY` no `.env`. Sem essa chave, os incidentes continuam sendo abertos e alertados com a mensagem padrão de indisponibilidade do diagnóstico.
 
 3. Gere o Prisma Client e sincronize o schema com o banco local:
 
