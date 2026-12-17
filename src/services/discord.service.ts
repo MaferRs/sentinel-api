@@ -55,6 +55,7 @@ async function postDiscordEmbed(
 export async function sendIncidentOpenedAlert(
   monitor: Monitor,
   pingResult: PingResult,
+  aiDiagnosis: string,
   logger: FastifyBaseLogger,
 ): Promise<void> {
   const webhookUrl = resolveWebhookUrl(monitor);
@@ -85,6 +86,7 @@ export async function sendIncidentOpenedAlert(
         name: 'Detalhes do Erro',
         value: pingResult.error ?? 'Erro desconhecido',
       },
+      { name: 'Diagnóstico automático', value: aiDiagnosis },
     ],
     timestamp: new Date().toISOString(),
   };

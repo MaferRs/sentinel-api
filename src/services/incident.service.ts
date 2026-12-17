@@ -3,6 +3,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import type { PingResult } from '../types/ping.types.js';
 import { sendIncidentOpenedAlert, sendIncidentResolvedAlert } from './discord.service.js';
+import { DIAGNOSIS_FALLBACK, diagnoseIncident } from './diagnosis.service.js';
 
 // Exige 2 falhas seguidas para abrir incidente, evitando falsos positivos por oscilação momentânea
 const FAILURE_THRESHOLD = 2;
@@ -39,21 +40,47 @@ export async function processPingResult(
         return null;
       }
 
-      return tx.incident.create({
+      const incident = await tx.incident.create({
         data: {
           monitorId: monitor.id,
           status: 'OPEN',
         },
       });
+      return incident;
     });
 
     // Alerta é disparado fora da transação para não segurar conexão/lock no banco durante o HTTP
     if (openedIncident) {
+      // Os logs são persistidos pelo worker antes desta etapa, portanto incluem as duas falhas que dispararam o limite.
+      let aiDiagnosis = DIAGNOSIS_FALLBACK;
+      try {
+        const recentFailures = await prisma.pingLog.findMany({
+          where: { monitorId: monitor.id, isUp: false },
+          orderBy: { checkedAt: 'desc' },
+          take: FAILURE_THRESHOLD,
+          select: { statusCode: true, errorMessage: true },
+        });
+        aiDiagnosis = await diagnoseIncident(
+          monitor,
+          recentFailures.reverse().map(({ statusCode, errorMessage }) => ({
+            statusCode,
+            error: errorMessage,
+          })),
+          logger,
+        );
+        await prisma.incident.update({
+          where: { id: openedIncident.id },
+          data: { aiDiagnosis },
+        });
+      } catch (err: unknown) {
+        // A falha na coleta/persistência do diagnóstico não pode silenciar um alerta de incidente aberto.
+        logger.error({ monitorId: monitor.id, err }, 'Não foi possível registrar diagnóstico automático');
+      }
       logger.warn(
         { monitorId: monitor.id, incidentId: openedIncident.id },
         'Incidente aberto após falhas consecutivas',
       );
-      await sendIncidentOpenedAlert(monitor, pingResult, logger);
+      await sendIncidentOpenedAlert(monitor, pingResult, aiDiagnosis, logger);
     }
 
     return;
